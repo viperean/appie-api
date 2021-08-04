@@ -45,13 +45,17 @@ def scrape_data():
                       'calendarCellRegularCurrent') if x in td_tags]
     future_shifts = [x for x in driver.find_elements_by_class_name(
                      'calendarCellRegularFuture') if x in td_tags]
+
     all_shifts = [x.text.split('\n')[0:3] for x in (past_shifts +
                                                     current_shifts +
                                                     future_shifts)]
 
     # Divide the times into start and ending time.
     hour_adjustment = -2
+    final_shifts = []
     for shift in all_shifts:
+        if len(shift) == 1:
+            continue
         shift[1] = shift[1].replace('(', '')
         shift[1] = shift[1].replace(')', '')
         shift[1] = shift[1].split(' - ')
@@ -63,9 +67,10 @@ def scrape_data():
                                               int(shift[1][1].split(':')[0]) +
                                               hour_adjustment,
                                               int(shift[1][1].split(':')[1]))
-        shift = shift[1:2]
-
-    return all_shifts
+        shift[1] = shift[1:2][0]
+        final_shifts.append(shift)
+    
+    return final_shifts
 
 
 def create_calendar():
@@ -104,7 +109,6 @@ def update_calendar(shifts):
         }
         send_notification = True
         send_updates = 'none'
-
         service.events().insert(calendarId=my_calender_id,
                                 sendNotifications=send_notification,
                                 sendUpdates=send_updates,
@@ -114,14 +118,21 @@ def update_calendar(shifts):
 def clear_calendar():
     ''' Clear everything on the calendar '''
     my_calender_id = get_calendar_id('AH Werkrooster')
+    
+    page_token = None
+    while True:
+        events = service.events().list(
+                                       calendarId=my_calender_id,
+                                       pageToken=page_token
+                                       ).execute()
 
-    events = service.events().list(
-                                   calendarId=my_calender_id
-                                   ).execute().get('items')
-
-    for event in events:
-        service.events().delete(calendarId=my_calender_id,
-                                eventId=event.get('id')).execute()
+        for event in events['items']:
+            service.events().delete(calendarId=my_calender_id,
+                                    eventId=event.get('id')).execute()
+        
+        page_token = events.get('nextPageToken')
+        if not page_token:
+            break
 
 
 def get_calendar_id(title):
@@ -148,32 +159,35 @@ if __name__ == '__main__':
     SCOPES = ['https://www.googleapis.com/auth/calendar']
     service = Create_Service(CLIENT_SECRET_FILE, API_NAME, API_VERSION, SCOPES)
 
-    # Creates calendar if needed.
-    create_calendar()
 
     def run():
         ''' The process which gets run everyday at 01:00. '''
+        # Creates calendar if needed.
+        create_calendar()
         # Start the chrome driver.
         global driver
         # Fill in the path to chromedriver.
-        driver = webdriver.Chrome('/home/pira/Documents/Personal/' +
-                                  'webdriver/chromedriver')
+        driver = webdriver.Chrome()
         # Navigate and scrape current and next month.
         login_navigate()
         current_month_shifts = scrape_data()
         navigate_next_month()
         next_month_shifts = scrape_data()
+        driver.close()
 
         # Clean the calender and update the shifts.
         clear_calendar()
-        update_calendar(current_month_shifts + next_month_shifts)
+        update_calendar(current_month_shifts)
+        update_calendar(next_month_shifts)
 
-        driver.close()
-
-    # Refresh the workcalender every 6 hours.
-    waiting_time = 60 * 60 * 6
-    schedule.every(waiting_time).seconds.do(run)
+    # Refresh the workcalender every 20 minutes.
+    waiting_time = 60 * 60
+    schedule.every(10).seconds.do(run)
 
     while 1:
-        schedule.run_pending()
-        time.sleep(1)
+        try:
+            schedule.run_pending()
+            time.sleep(1)
+        except:
+            driver.close()
+            print("Failed")
